@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#0f172a">
+<title>Adım Sayar</title>
+<style>
+:root{--bg:#0f172a;--card:#1e293b;--primary:#3b82f6;--danger:#ef4444;--text:#f8fafc;--muted:#94a3b8}
+*{box-sizing:border-box;margin:0;padding:0;font-family:system-ui,-apple-system,sans-serif;-webkit-tap-highlight-color:transparent}
+body{background:var(--bg);color:var(--text);display:flex;align-items:center;justify-content:center;min-height:100vh;padding:16px}
+.container{background:var(--card);width:100%;max-width:420px;border-radius:24px;padding:28px 22px;text-align:center;box-shadow:0 20px 25px -5px #0006}
+h1{font-size:1.5rem;margin-bottom:8px}.status{font-size:.875rem;color:var(--muted);margin-bottom:24px;display:flex;align-items:center;justify-content:center;gap:8px}
+.dot{width:10px;height:10px;border-radius:50%;background:#64748b}.dot.active{background:#22c55e;box-shadow:0 0 10px #22c55e}
+.counter-circle{width:220px;height:220px;margin:0 auto 26px;border-radius:50%;border:8px solid #334155;display:flex;flex-direction:column;align-items:center;justify-content:center;transition:border-color .3s}
+.counter-circle.active{border-color:var(--primary)}.step-count{font-size:4rem;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}.step-label{font-size:1rem;color:var(--muted);margin-top:6px}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:20px}.stat-box{background:#0f172a80;padding:14px 10px;border-radius:12px}.stat-value{font-size:1.2rem;font-weight:700}.stat-label{font-size:.75rem;color:var(--muted);margin-top:3px}
+.controls{display:flex;gap:12px}button{flex:1;padding:16px;border:0;border-radius:14px;font-size:1rem;font-weight:650;cursor:pointer}button:active{transform:scale(.98)}
+#toggleBtn{background:var(--primary);color:white}#toggleBtn.running{background:var(--danger)}#resetBtn{background:#334155;color:var(--text);flex:.55}
+.sensitivity{margin-top:20px;text-align:left}.sensitivity label{display:flex;justify-content:space-between;font-size:.8rem;color:var(--muted);margin-bottom:7px}input[type=range]{width:100%;accent-color:var(--primary)}
+.settings{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px;text-align:left}.field label{display:block;font-size:.78rem;color:var(--muted);margin-bottom:6px}.field input{width:100%;padding:10px;border:1px solid #475569;border-radius:10px;background:#0f172a;color:white;font-size:1rem}
+.info-note{margin-top:20px;font-size:.75rem;color:var(--muted);line-height:1.45;background:#3b82f61a;padding:12px;border-radius:10px;text-align:left}
+@media(max-width:360px){.counter-circle{width:190px;height:190px}.step-count{font-size:3.4rem}.container{padding:24px 16px}}
+</style>
+</head>
+<body>
+<main class="container">
+<h1>Adım Sayar</h1>
+<div class="status"><span class="dot" id="statusDot"></span><span id="statusText">Hazır (Bekliyor)</span></div>
+<div class="counter-circle" id="circle"><div class="step-count" id="steps">0</div><div class="step-label">ADIM</div></div>
+<div class="stats">
+<div class="stat-box"><div class="stat-value" id="distance">0.00 km</div><div class="stat-label">Tahmini Mesafe</div></div>
+<div class="stat-box"><div class="stat-value" id="calories">0 kcal</div><div class="stat-label">Tahmini Kalori</div></div>
+</div>
+<div class="controls"><button id="toggleBtn">Başlat</button><button id="resetBtn">Sıfırla</button></div>
+<div class="settings">
+<div class="field"><label for="weight">Kilo (kg)</label><input id="weight" type="number" min="30" max="250" value="96"></div>
+<div class="field"><label for="stride">Adım uzunluğu (cm)</label><input id="stride" type="number" min="30" max="120" value="75"></div>
+</div>
+<div class="sensitivity">
+<label><span>Hassasiyet (Eşik Değeri)</span><span id="thresholdVal">11.5</span></label>
+<input type="range" id="thresholdSlider" min="9.5" max="16" step=".5" value="11.5">
+</div>
+<div class="info-note"><strong>Bilgi:</strong> Adım sayımı telefonun hareket sensörüne bağlıdır. Telefonu yürürken sabit şekilde cebinizde veya elinizde taşıyın. Ekran kilidi özelliği desteklenen tarayıcılarda ekranın kapanmasını önlemeye yardımcı olur. Tarayıcılar ekran kapalıyken veya uygulama arka plandayken sensör erişimini durdurabilir; bu nedenle kesintisiz sayım garanti edilemez. Kalori ve mesafe değerleri tahminidir.</div>
+</main>
+<script>
+let steps = Number.parseInt(localStorage.getItem('pedometer_steps') || '0',10);
+let isRunning=false,lastStepTime=0,threshold=11.5,wakeLock=null,audioCtx=null;
+const $=id=>document.getElementById(id);
+const stepsEl=$('steps'),distanceEl=$('distance'),caloriesEl=$('calories'),toggleBtn=$('toggleBtn'),resetBtn=$('resetBtn'),statusDot=$('statusDot'),statusText=$('statusText'),circle=$('circle'),thresholdSlider=$('thresholdSlider'),thresholdVal=$('thresholdVal'),weightInput=$('weight'),strideInput=$('stride');
+weightInput.value=localStorage.getItem('pedometer_weight')||'96';
+strideInput.value=localStorage.getItem('pedometer_stride')||'75';
+function updateUI(){
+ const stride=Math.max(30,Math.min(120,Number(strideInput.value)||75));
+ const weight=Math.max(30,Math.min(250,Number(weightInput.value)||96));
+ const km=steps*stride/100000;
+ // Yürüyüş için kaba tahmin: yaklaşık 0.0005 kcal/kg/adım.
+ const kcal=steps*weight*0.0005;
+ stepsEl.textContent=steps.toLocaleString('tr-TR');
+ distanceEl.textContent=km.toFixed(2)+' km';
+ caloriesEl.textContent=Math.round(kcal).toLocaleString('tr-TR')+' kcal';
+ localStorage.setItem('pedometer_steps',String(steps));
+ localStorage.setItem('pedometer_weight',String(weight));
+ localStorage.setItem('pedometer_stride',String(stride));
+}
+function setStatus(running,message){
+ isRunning=running;
+ toggleBtn.textContent=running?'Durdur':'Başlat';
+ toggleBtn.classList.toggle('running',running);
+ statusDot.classList.toggle('active',running);
+ circle.classList.toggle('active',running);
+ statusText.textContent=message;
+}
+thresholdSlider.addEventListener('input',e=>{threshold=Number(e.target.value);thresholdVal.textContent=threshold.toFixed(1)});
+weightInput.addEventListener('input',updateUI);strideInput.addEventListener('input',updateUI);
+async function requestWakeLock(){
+ try{if('wakeLock' in navigator){wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>{if(isRunning)statusText.textContent='Çalışıyor (ekran kilidi serbest)'});}}
+ catch(e){console.log('Wake Lock kullanılamıyor:',e)}
+}
+function releaseWakeLock(){if(wakeLock){const lock=wakeLock;wakeLock=null;lock.release().catch(()=>{})}}
+function startSilentAudio(){
+ try{const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;audioCtx=new AC();const oscillator=audioCtx.createOscillator(),gain=audioCtx.createGain();gain.gain.value=0.00001;oscillator.connect(gain);gain.connect(audioCtx.destination);oscillator.start();}
+ catch(e){console.log('Ses bağlamı başlatılamadı:',e)}
+}
+function stopSilentAudio(){if(audioCtx){audioCtx.close().catch(()=>{});audioCtx=null}}
+function handleMotion(event){
+ if(!isRunning)return;
+ const acc=event.accelerationIncludingGravity;
+ if(!acc||acc.x===null||acc.y===null||acc.z===null)return;
+ const total=Math.sqrt(acc.x*acc.x+acc.y*acc.y+acc.z*acc.z),now=Date.now();
+ if(total>threshold&&now-lastStepTime>320){steps++;lastStepTime=now;updateUI()}
+}
+async function startTracking(){
+ if(!window.isSecureContext && location.hostname!=='localhost' && location.protocol!=='file:'){
+  alert('Hareket sensörü için güvenli bağlantı (HTTPS) gerekebilir.');return;
+ }
+ if(typeof DeviceMotionEvent==='undefined'){alert('Cihazınız veya tarayıcınız hareket sensörünü desteklemiyor.');return}
+ if(typeof DeviceMotionEvent.requestPermission==='function'){
+  try{const permission=await DeviceMotionEvent.requestPermission();if(permission!=='granted'){alert('Adım saymak için hareket sensörü izni vermelisiniz.');return}}
+  catch(e){alert('Sensör izni alınamadı. HTTPS üzerinden açmayı deneyin.');return}
+ }
+ setStatus(true,'Adımlar sayılıyor...');
+ window.addEventListener('devicemotion',handleMotion);
+ await requestWakeLock();
+ startSilentAudio();
+}
+function stopTracking(){
+ window.removeEventListener('devicemotion',handleMotion);releaseWakeLock();stopSilentAudio();setStatus(false,'Duraklatıldı');
+}
+toggleBtn.addEventListener('click',()=>{if(isRunning)stopTracking();else startTracking()});
+resetBtn.addEventListener('click',()=>{if(confirm('Adım sayısını sıfırlamak istediğinize emin misiniz?')){steps=0;lastStepTime=0;updateUI()}});
+document.addEventListener('visibilitychange',async()=>{if(isRunning&&document.visibilityState==='visible')await requestWakeLock()});
+updateUI();
+</script>
+</body>
+</html>
